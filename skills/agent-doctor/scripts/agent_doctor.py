@@ -66,7 +66,10 @@ def read_agent(path: Path) -> frontmatter.Post:
 
 
 def agent_tools(post: frontmatter.Post) -> set[str]:
-    return set(post.get("tools") or [])
+    tools = post.get("tools")
+    if isinstance(tools, str):  # scalar `tools: mytool` — a single id, not chars to iterate
+        return {tools}
+    return set(tools or [])
 
 
 def render_agent(post: frontmatter.Post, tools: list[str]) -> str:
@@ -142,9 +145,11 @@ def expand(toolsets: dict, start_keys: list[str], registry: dict) -> tuple[list[
                 continue
             seen_sets.add(item)
             queue.extend(toolsets[item].get("tools", []))
-        elif item in builtins and item not in seen_builtins:
-            seen_builtins.add(item)
-            queue.extend(builtins[item])
+        elif item in builtins:
+            if item not in seen_builtins:  # resolve a builtin exactly once...
+                seen_builtins.add(item)
+                queue.extend(builtins[item])
+            # ...and on any later path, drop it — never fall through to emit it as a bare leaf
         elif item.endswith("/*"):
             srv = item[:-2]
             if srv in servers:
@@ -236,6 +241,10 @@ def validate_assignments(assignments: dict, toolsets: dict, known_builtins: set[
         for g in groups:
             if not isinstance(g, str):
                 errs.append(f"{agent}: non-string entry {g!r}")
+            elif g == "_new_tools" or g.startswith("~"):
+                errs.append(f"{agent}: '{g}' is a composition/holding group "
+                            f"(a ~preset or _new_tools), not an agent assignment — "
+                            f"assign the tier-named groups it composes instead")
             elif g in toolsets or "/" in g or g in known_builtins:
                 continue
             else:
