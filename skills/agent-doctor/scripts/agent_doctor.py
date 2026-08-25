@@ -24,8 +24,6 @@ Commands:
   restore   Write an agent's committed state back into its file (undo). --write to apply.
   save      Snapshot current agent tools: into the state baseline and commit.
   get       Print an agent's frontmatter as JSON.
-  find      Diagnose a tool issue: locate a tool/capability, show which groups provide it and
-            which agents have it; with --agent, suggest the assignments.yaml fix.
 
 Leaf validity (after expansion, corroborated against the registry, NOT just "contains /"):
   - a known builtin, or a leaf the registry/`_new_tools` positively lists  -> OK
@@ -273,24 +271,6 @@ def commit_store(store: Path, message: str) -> tuple[str, bool]:
 
 def diff_line(label: str, expected: set[str], current: set[str]) -> tuple[list[str], list[str]]:
     return sorted(expected - current), sorted(current - expected)
-
-
-def cover_groups(need: set[str], group_leaves: dict[str, set[str]]) -> list[str]:
-    """Greedy set-cover: fewest groups that grant everything in `need`. Leaf groups
-    preferred over ~presets, then higher coverage, then smaller total size."""
-    remaining = set(need)
-    chosen: list[str] = []
-    while remaining:
-        candidates = [(g, lv) for g, lv in group_leaves.items() if lv & remaining]
-        if not candidates:
-            break
-        best_g, best_leaves = sorted(
-            candidates,
-            key=lambda kv: (kv[0].startswith("~"), -len(kv[1] & remaining), len(kv[1])),
-        )[0]
-        chosen.append(best_g)
-        remaining -= best_leaves & remaining
-    return chosen
 
 
 def by_server(items: list[str]) -> dict[str, list[str]]:
@@ -583,114 +563,6 @@ def cmd_save(args) -> int:
     return 0 if ok else 4
 
 
-def cmd_find(args) -> int:
-    """Diagnose a tool issue: where does a tool/capability live, and who has it?"""
-    store, toolsets_path, assignments_path, defaults_dir, states_dir = resolve_paths(args)
-    toolsets = load_toolsets(toolsets_path)
-    registry = load_registry(defaults_dir)
-    assignments = {}
-    if assignments_path.exists():
-        assignments = yaml.safe_load(assignments_path.read_text(encoding="utf-8")) or {}
-    q = args.query.lower()
-
-    # universe of leaves: every group's expansion + registry members (so we can find a
-    # tool even if no group references it yet)
-    group_leaves: dict[str, set[str]] = {}
-    universe: set[str] = set()
-    for g in toolsets:
-        leaves, _ = expand(toolsets, [g], registry)
-        group_leaves[g] = set(leaves)
-        universe |= group_leaves[g]
-    for members in registry.get("servers", {}).values():
-        universe |= set(members)
-    for members in registry.get("builtins", {}).values():
-        universe |= set(members)
-
-    match_set = {l for l in universe if q in l.lower()}
-    matching_groups = [g for g in toolsets if q in g.lower()]
-
-    if not match_set and not matching_groups:
-        print(f"no tools or groups match '{args.query}'")
-        return 1
-
-    # 1) matching tools, grouped by server
-    if match_set:
-        print(f"tools matching '{args.query}' ({len(match_set)}):")
-        for srv, leaves in sorted(by_server(sorted(match_set)).items()):
-            print(f"  {srv}: {', '.join(sorted(leaves))}")
-
-    # 2) which groups provide them (the assignable units)
-    providers = [(g, len(group_leaves[g] & match_set)) for g in toolsets
-                 if (group_leaves[g] & match_set) or q in g.lower()]
-    if providers:
-        print("\nprovided by groups (assign one of these):")
-        for g, hit in sorted(providers, key=lambda x: (x[0].startswith("~"), -x[1], len(group_leaves[x[0]]))):
-            tag = " [preset]" if g.startswith("~") else ""
-            print(f"  {g}{tag}: {hit}/{len(match_set)} matching, {len(group_leaves[g])} tools total")
-
-    # 3) per-agent HAVE / MISSING (focused fix if --agent)
-    if not assignments:
-        return 0
-    agents_dir = Path(args.agents_dir) if args.agents_dir else None
-    focus = [args.agent] if args.agent else list(assignments.keys())
-    print("\nagents:")
-    for agent in focus:
-        groups = assignments.get(agent)
-        if groups is None:
-            print(f"  {agent}: not in assignments.yaml")
-            continue
-        granted, _ = expand(toolsets, list(groups), registry)
-        have_ref = set(granted)
-        read_file = False
-        if agents_dir:
-            ap = agents_dir / f"{agent}.agent.md"
-            if ap.exists():
-                have_ref = agent_tools(read_agent(ap))
-                read_file = True
-        present = match_set & have_ref
-        missing = match_set - have_ref
-        status = "has all" if not missing else f"MISSING {len(missing)}/{len(match_set)}"
-        src = "in file" if read_file else "by intent (file not read)"
-        print(f"  {agent}: {status} ({src})   [{', '.join(groups)}]")
-        if not args.agent:
-            continue
-        # Layer 1 — the tool is NOT wired in: a drop / never-assigned. agent-doctor CAN fix this.
-        if missing:
-            print(f"    not wired in: {', '.join(sorted(missing))}")
-            already = set(groups)
-            granting = cover_groups(missing, group_leaves)
-            rec = [g for g in granting if g not in already]
-            assigned_grant = [g for g in granting if g in already]
-            if rec:
-                print(f"    fix — add under `{agent}:` in assignments.yaml:")
-                for g in rec:
-                    print(f"      - {g}")
-                print(f"    then: agent-doctor assign --agents-dir <dir> {agent} --write")
-            elif assigned_grant:
-                print(f"    already assigned via {', '.join(assigned_grant)} but not in the file"
-                      " (drift / never applied)")
-                print(f"    fix: agent-doctor assign --agents-dir <dir> {agent} --write")
-            else:
-                print("    no group grants these — add them to a group (or `_new_tools`) first")
-        # Layer 2 — the tool IS wired in: a runtime "unavailable" is a connection/harness issue,
-        # NOT a tools: drop. agent-doctor can't connect MCP servers, so say so explicitly.
-        if present and read_file:
-            known_srvs = registry.get("servers", {})
-            unverif_srvs = sorted({
-                l.split("/", 1)[0] for l in present
-                if "/" in l and l.split("/", 1)[0] not in known_srvs
-            })
-            print(f"    already in tools:: {', '.join(sorted(present))}")
-            print("    -> this agent is wired for these. If they're unavailable at runtime, the")
-            print("       tools: list is not the problem — the MCP server likely isn't connected")
-            print("       or enabled in this session. That's harness/MCP config, outside")
-            print("       agent-doctor (it edits tools:, it can't start or attach servers).")
-            if unverif_srvs:
-                print(f"       server(s) not in the store registry: {', '.join(unverif_srvs)} —"
-                      " confirm the exact server id/prefix, then check it's connected.")
-    return 0
-
-
 def _add_common(pr, need_agents_dir=True):
     pr.add_argument("--store", default=str(DEFAULT_STORE), help=f"store dir (default {DEFAULT_STORE})")
     if need_agents_dir:
@@ -730,14 +602,6 @@ def main() -> int:
     g = sub.add_parser("get", help="print an agent's frontmatter as JSON")
     g.add_argument("agent")
     g.set_defaults(func=cmd_get)
-
-    f = sub.add_parser("find", help="diagnose a tool issue: which groups provide a tool + which agents have it")
-    f.add_argument("query", help="substring of a tool id or group name (e.g. 'breeze', 'onedrive')")
-    f.add_argument("--agent", help="focus on one agent and suggest an assignments.yaml fix")
-    f.add_argument("--store", default=str(DEFAULT_STORE), help=f"store dir (default {DEFAULT_STORE})")
-    f.add_argument("--toolsets"); f.add_argument("--assignments"); f.add_argument("--defaults")
-    f.add_argument("--agents-dir", help="check actual agent files (else uses assignment expansion)")
-    f.set_defaults(func=cmd_find)
 
     args = p.parse_args()
     return args.func(args)

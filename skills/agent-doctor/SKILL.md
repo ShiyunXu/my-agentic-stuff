@@ -24,14 +24,14 @@ Invoked without a specific request to modify files, **stay in diagnostic mode �
 job is to help figure out a tool problem: what's wrong, where the tool lives, and what the fix
 would be. Investigate and explain; don't write until the user asks you to apply a change.
 
-- **Diagnose (read-only — the default):** `find` (locate a tool, who has it, suggest a fix),
-  `check` (drift vs baseline), `get` (dump an agent's frontmatter). Safe to run anytime.
+- **Diagnose (read-only — the default):** `check` (drift vs baseline), `get` (dump an agent's
+  frontmatter), `assign` (preview, no `--write`). Safe to run anytime.
 - **Change (only when the user asks to apply a fix):** `assign --write`, `restore`, `save`. These
   edit agent files or the store — always preview the diff, confirm intent, then write.
 
-Typical loop: user reports *"agent X can't use tool Y"* → `find Y --agent X` → it separates the
-**two failure layers**: (1) *not wired in* — the tool is missing from `tools:` (a drop or never
-applied), which agent-doctor fixes via `assignments.yaml` + `assign --write`; (2) *wired in but
+Typical loop: user reports *"agent X can't use tool Y"* → separate the **two failure layers**:
+(1) *not wired in* — the tool is missing from `tools:` (a drop or never applied); check with
+`get X` / `assign X` preview, and fix via `assignments.yaml` + `assign X --write`; (2) *wired in but
 unavailable at runtime* — the tool IS in `tools:`, so the MCP server likely isn't connected/enabled
 this session (harness/MCP config, **outside** agent-doctor — it edits `tools:`, it can't start or
 attach servers). Explain which layer it is → **only if they say go**, apply the layer-1 fix.
@@ -77,10 +77,10 @@ AD="uv run $S"
 
 # ── Diagnose (read-only — the default doctor posture) ──────────────────────────
 
-# "agent X can't use tool Y" — where the tool lives + who has it
-$AD find breeze
-# ...focus one agent: is it not wired in (assign fix) or wired-but-not-connected (harness/MCP)?
-$AD find breeze --agent eng --agents-dir <plugin>/agents
+# "agent X can't use tool Y" — is the tool even in the file? (layer 1 vs layer 2)
+$AD get path/to/eng.agent.md
+# ...preview what assign WOULD write for one agent (no --write = read-only)
+$AD assign eng --agents-dir <plugin>/agents --diff
 
 # Drift: current tools vs the committed baseline
 $AD check --agents-dir <plugin>/agents
