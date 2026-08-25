@@ -254,6 +254,11 @@ def git(store: Path, *args: str) -> subprocess.CompletedProcess:
 def commit_store(store: Path, message: str) -> tuple[str, bool]:
     if not (store / ".git").exists():
         git(store, "init", "-q")
+        # Ensure the self-contained store can commit even without a global git identity.
+        if not git(store, "config", "user.email").stdout.strip():
+            git(store, "config", "user.email", "agent-doctor@localhost")
+        if not git(store, "config", "user.name").stdout.strip():
+            git(store, "config", "user.name", "agent-doctor")
     git(store, "add", "-A")
     status = git(store, "status", "--porcelain")
     if not status.stdout.strip():
@@ -276,16 +281,15 @@ def cover_groups(need: set[str], group_leaves: dict[str, set[str]]) -> list[str]
     remaining = set(need)
     chosen: list[str] = []
     while remaining:
-        ranked = sorted(
-            group_leaves.items(),
-            key=lambda kv: (kv[0].startswith("~"), -len(kv[1] & remaining), len(kv[1])),
-        )
-        best_g, best_leaves = ranked[0]
-        cover = best_leaves & remaining
-        if not cover:
+        candidates = [(g, lv) for g, lv in group_leaves.items() if lv & remaining]
+        if not candidates:
             break
+        best_g, best_leaves = sorted(
+            candidates,
+            key=lambda kv: (kv[0].startswith("~"), -len(kv[1] & remaining), len(kv[1])),
+        )[0]
         chosen.append(best_g)
-        remaining -= cover
+        remaining -= best_leaves & remaining
     return chosen
 
 
