@@ -29,8 +29,12 @@ would be. Investigate and explain; don't write until the user asks you to apply 
 - **Change (only when the user asks to apply a fix):** `assign --write`, `restore`, `save`. These
   edit agent files or the store — always preview the diff, confirm intent, then write.
 
-Typical loop: user reports *"agent X can't use tool Y"* → `find Y --agent X` → explain the gap and
-show the `assignments.yaml` fix → **only if they say go**, edit `assignments.yaml` + `assign --write`.
+Typical loop: user reports *"agent X can't use tool Y"* → `find Y --agent X` → it separates the
+**two failure layers**: (1) *not wired in* — the tool is missing from `tools:` (a drop or never
+applied), which agent-doctor fixes via `assignments.yaml` + `assign --write`; (2) *wired in but
+unavailable at runtime* — the tool IS in `tools:`, so the MCP server likely isn't connected/enabled
+this session (harness/MCP config, **outside** agent-doctor — it edits `tools:`, it can't start or
+attach servers). Explain which layer it is → **only if they say go**, apply the layer-1 fix.
 
 ## Model
 
@@ -75,7 +79,7 @@ AD="uv run $S"
 
 # "agent X can't use tool Y" — where the tool lives + who has it
 $AD find breeze
-# ...focus one agent and get the exact assignments.yaml fix to add the capability
+# ...focus one agent: is it not wired in (assign fix) or wired-but-not-connected (harness/MCP)?
 $AD find breeze --agent eng --agents-dir <plugin>/agents
 
 # Drift: current tools vs the committed baseline

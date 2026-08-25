@@ -641,24 +641,53 @@ def cmd_find(args) -> int:
             continue
         granted, _ = expand(toolsets, list(groups), registry)
         have_ref = set(granted)
+        read_file = False
         if agents_dir:
             ap = agents_dir / f"{agent}.agent.md"
             if ap.exists():
                 have_ref = agent_tools(read_agent(ap))
+                read_file = True
+        present = match_set & have_ref
         missing = match_set - have_ref
         status = "has all" if not missing else f"MISSING {len(missing)}/{len(match_set)}"
-        print(f"  {agent}: {status}   [{', '.join(groups)}]")
-        if missing and args.agent:
-            print(f"    missing: {', '.join(sorted(missing))}")
+        src = "in file" if read_file else "by intent (file not read)"
+        print(f"  {agent}: {status} ({src})   [{', '.join(groups)}]")
+        if not args.agent:
+            continue
+        # Layer 1 — the tool is NOT wired in: a drop / never-assigned. agent-doctor CAN fix this.
+        if missing:
+            print(f"    not wired in: {', '.join(sorted(missing))}")
             already = set(groups)
-            rec = [g for g in cover_groups(missing, group_leaves) if g not in already]
+            granting = cover_groups(missing, group_leaves)
+            rec = [g for g in granting if g not in already]
+            assigned_grant = [g for g in granting if g in already]
             if rec:
                 print(f"    fix — add under `{agent}:` in assignments.yaml:")
                 for g in rec:
                     print(f"      - {g}")
                 print(f"    then: agent-doctor assign --agents-dir <dir> {agent} --write")
+            elif assigned_grant:
+                print(f"    already assigned via {', '.join(assigned_grant)} but not in the file"
+                      " (drift / never applied)")
+                print(f"    fix: agent-doctor assign --agents-dir <dir> {agent} --write")
             else:
                 print("    no group grants these — add them to a group (or `_new_tools`) first")
+        # Layer 2 — the tool IS wired in: a runtime "unavailable" is a connection/harness issue,
+        # NOT a tools: drop. agent-doctor can't connect MCP servers, so say so explicitly.
+        if present and read_file:
+            known_srvs = registry.get("servers", {})
+            unverif_srvs = sorted({
+                l.split("/", 1)[0] for l in present
+                if "/" in l and l.split("/", 1)[0] not in known_srvs
+            })
+            print(f"    already in tools:: {', '.join(sorted(present))}")
+            print("    -> this agent is wired for these. If they're unavailable at runtime, the")
+            print("       tools: list is not the problem — the MCP server likely isn't connected")
+            print("       or enabled in this session. That's harness/MCP config, outside")
+            print("       agent-doctor (it edits tools:, it can't start or attach servers).")
+            if unverif_srvs:
+                print(f"       server(s) not in the store registry: {', '.join(unverif_srvs)} —"
+                      " confirm the exact server id/prefix, then check it's connected.")
     return 0
 
 
